@@ -1,12 +1,11 @@
 {
-  "projectId": "spry-elysium-5vd6f",
-  "appId": "1:307803627173:web:eafd66cfeaef03181fb74c",
-  "apiKey": "AIzaSyBLvwrkbV04DDEIdVCu2zjNYSNXW9cPcCc",
-  "authDomain": "spry-elysium-5vd6f.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-digitalrecording-80f395c0-501e-449d-8b0a-e337661aa395",
-  "storageBucket": "spry-elysium-5vd6f.firebasestorage.app",
-  "messagingSenderId": "307803627173",
+  "projectId": "gen-lang-client-0826422255",
+  "appId": "1:228662180848:web:3194ee07daed3f2c187b35",
+  "apiKey": "AIzaSyCaz3-WUx7tL_xZpZTzgIQVhPm0bXBznWE",
+  "authDomain": "gen-lang-client-0826422255.firebaseapp.com",
+  "storageBucket": "gen-lang-client-0826422255.firebasestorage.app",
+  "messagingSenderId": "228662180848",
   "measurementId": "",
-  "oAuthClientId": "307803627173-ush39po77od9epmg6ldk6ug9qhsf06b8.apps.googleusercontent.com",
+  "oAuthClientId": "228662180848-c3gq97tigd50l60kov3mit0sc5llhi23.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

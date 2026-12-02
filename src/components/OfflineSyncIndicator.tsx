@@ -1,8 +1,10 @@
 import React from 'react';
-import { Wifi, WifiOff, RefreshCw, AlertTriangle, CloudOff } from 'lucide-react';
+import { WifiOff, RefreshCw, CloudOff } from 'lucide-react';
 
 interface OfflineSyncIndicatorProps {
   isOnline: boolean;
+  isRealtimeConnected?: boolean;
+  connectedDevicesCount?: number;
   pendingCount: number;
   isSyncing: boolean;
   onOpenModal: () => void;
@@ -11,6 +13,8 @@ interface OfflineSyncIndicatorProps {
 
 export const OfflineSyncIndicator: React.FC<OfflineSyncIndicatorProps> = ({
   isOnline,
+  isRealtimeConnected = false,
+  connectedDevicesCount = 1,
   pendingCount,
   isSyncing,
   onOpenModal,
@@ -26,14 +30,18 @@ export const OfflineSyncIndicator: React.FC<OfflineSyncIndicatorProps> = ({
             ? 'bg-amber-500/20 text-amber-200 border-amber-400/40 hover:bg-amber-500/30'
             : pendingCount > 0
             ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40 hover:bg-emerald-500/30'
+            : isRealtimeConnected
+            ? 'bg-emerald-800/70 text-emerald-100 border-emerald-400/50 hover:bg-emerald-700/70'
             : 'bg-emerald-900/40 text-emerald-200 border-emerald-700/50 hover:bg-emerald-800/50'
         }`}
         title={
           !isOnline
             ? 'Mode Offline Lapangan (Tanpa Sinyal) - Klik untuk info sinkronisasi'
             : pendingCount > 0
-            ? `${pendingCount} data siap disinkronkan`
-            : 'Sistem Terhubung Online & Caching PWA Aktif'
+            ? `${pendingCount} data siap disinkronkan ke digikambing.ai.studio`
+            : isRealtimeConnected
+            ? `Sinkron Real-Time Aktif dengan digikambing.ai.studio (${connectedDevicesCount} perangkat)`
+            : 'Menghubungkan sinkronisasi real-time ke digikambing.ai.studio'
         }
       >
         {isSyncing ? (
@@ -42,8 +50,16 @@ export const OfflineSyncIndicator: React.FC<OfflineSyncIndicatorProps> = ({
           <WifiOff className="w-3.5 h-3.5 text-amber-300 animate-pulse" />
         ) : (
           <span className="relative flex h-2 w-2">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-            <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400" />
+            <span
+              className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
+                isRealtimeConnected ? 'bg-emerald-300' : 'bg-amber-300'
+              }`}
+            />
+            <span
+              className={`relative inline-flex rounded-full h-2 w-2 ${
+                isRealtimeConnected ? 'bg-emerald-400' : 'bg-amber-400'
+              }`}
+            />
           </span>
         )}
 
@@ -52,7 +68,9 @@ export const OfflineSyncIndicator: React.FC<OfflineSyncIndicatorProps> = ({
             ? 'Offline'
             : pendingCount > 0
             ? `${pendingCount} Antrean`
-            : 'Online'}
+            : isRealtimeConnected
+            ? 'Live'
+            : 'Sinkron'}
         </span>
 
         {pendingCount > 0 && (
@@ -78,9 +96,11 @@ export const OfflineSyncIndicator: React.FC<OfflineSyncIndicatorProps> = ({
           : 'bg-slate-900/90 text-white border-emerald-500/50'
       }`}
     >
-      <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-        !isOnline ? 'bg-amber-500 text-slate-950' : 'bg-emerald-600 text-white'
-      }`}>
+      <div
+        className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+          !isOnline ? 'bg-amber-500 text-slate-950' : 'bg-emerald-600 text-white'
+        }`}
+      >
         {isSyncing ? (
           <RefreshCw className="w-4 h-4 animate-spin" />
         ) : !isOnline ? (
@@ -104,7 +124,7 @@ export const OfflineSyncIndicator: React.FC<OfflineSyncIndicatorProps> = ({
         <p className="text-[11px] text-slate-300 truncate mt-0.5">
           {!isOnline
             ? 'Input tetap tersimpan lokal & siap disinkronkan'
-            : 'Klik untuk proses sinkronisasi sekarang'}
+            : 'Klik untuk sinkronkan ke digikambing.ai.studio'}
         </p>
       </div>
     </aside>

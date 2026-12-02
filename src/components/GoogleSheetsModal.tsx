@@ -152,6 +152,7 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
       return;
     }
 
+    setAuthError(null);
     setIsProcessing(true);
     setProcessMessage('Membuat Google Spreadsheet baru & menyinkronkan data...');
     try {
@@ -166,7 +167,7 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
       setActiveTab('sync');
       fetchDriveSheets(accessToken);
     } catch (err: any) {
-      alert(`Gagal membuat spreadsheet: ${err.message}`);
+      setAuthError(`Gagal membuat spreadsheet: ${err.message}`);
     } finally {
       setIsProcessing(false);
       setProcessMessage('');
@@ -178,10 +179,11 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
     if (!accessToken) return;
     const cleanId = extractSpreadsheetId(sheetIdOrUrl);
     if (!cleanId) {
-      alert('Link atau ID Google Spreadsheet tidak valid.');
+      setAuthError('Link atau ID Google Spreadsheet tidak valid.');
       return;
     }
 
+    setAuthError(null);
     setIsProcessing(true);
     setProcessMessage('Memverifikasi spreadsheet di Google Sheets...');
     try {
@@ -197,7 +199,7 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
       onNotification(`Terkoneksi ke spreadsheet: "${meta.title}"`);
       setActiveTab('sync');
     } catch (err: any) {
-      alert(`Gagal mengakses spreadsheet: ${err.message}. Pastikan izin akun Google sesuai.`);
+      setAuthError(`Gagal mengakses spreadsheet: ${err.message}. Pastikan izin akun Google sesuai.`);
     } finally {
       setIsProcessing(false);
       setProcessMessage('');
@@ -213,13 +215,14 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
       title: 'Konfirmasi Sinkronisasi / Ekspor ke Google Sheets',
       description: `Apakah Anda yakin ingin memperbarui data pada spreadsheet "${connectedSheet.title}"? Seluruh ${goats.length} data ternak kambing dan riwayat penimbangan dari aplikasi akan disinkronkan ke lembar sheet tersebut.`,
       action: async () => {
+        setAuthError(null);
         setIsProcessing(true);
         setProcessMessage('Menulis data ternak ke Google Sheets...');
         try {
           await syncDataToSpreadsheet(accessToken, connectedSheet.id, goats);
           onNotification(`Berhasil menyinkronkan ${goats.length} data kambing ke Google Sheets!`);
         } catch (err: any) {
-          alert(`Gagal menyinkronkan data: ${err.message}`);
+          setAuthError(`Gagal menyinkronkan data: ${err.message}`);
         } finally {
           setIsProcessing(false);
           setProcessMessage('');
@@ -238,19 +241,20 @@ export const GoogleSheetsModal: React.FC<GoogleSheetsModalProps> = ({
       title: 'Konfirmasi Impor Data dari Google Sheets',
       description: `Apakah Anda yakin ingin mengimpor data ternak dari spreadsheet "${connectedSheet.title}"? Data di aplikasi akan diperbarui dengan data dari Google Sheets.`,
       action: async () => {
+        setAuthError(null);
         setIsProcessing(true);
         setProcessMessage('Membaca & memproses data dari Google Sheets...');
         try {
           const imported = await importGoatsFromSpreadsheet(accessToken, connectedSheet.id);
           if (imported.length === 0) {
-            alert('Tidak ada data ternak yang valid ditemukan dalam spreadsheet.');
+            setAuthError('Tidak ada data ternak yang valid ditemukan dalam spreadsheet.');
             return;
           }
           onImportSuccess(imported);
           onNotification(`Berhasil mengimpor ${imported.length} data kambing dari Google Sheets!`);
           onClose();
         } catch (err: any) {
-          alert(`Gagal mengimpor dari Google Sheets: ${err.message}`);
+          setAuthError(`Gagal mengimpor dari Google Sheets: ${err.message}`);
         } finally {
           setIsProcessing(false);
           setProcessMessage('');

@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { KelompokTernak } from '../types';
+import { pushRealtimeOperations, SyncOperation } from './realtimeSync';
 
 export interface OfflineQueueItem {
   id: string;
@@ -10,6 +11,7 @@ export interface OfflineQueueItem {
   kelompokTernak?: KelompokTernak;
   deskripsi: string;
   synced: boolean;
+  syncOp?: SyncOperation;
 }
 
 const OFFLINE_QUEUE_KEY = 'rfid_offline_sync_queue_v1';
@@ -40,6 +42,7 @@ export function addToOfflineQueue(item: {
   namaPeternak?: string;
   kelompokTernak?: KelompokTernak;
   deskripsi: string;
+  syncOp?: SyncOperation;
 }): OfflineQueueItem {
   const queue = getOfflineQueue();
   const newItem: OfflineQueueItem = {
@@ -51,6 +54,7 @@ export function addToOfflineQueue(item: {
     kelompokTernak: item.kelompokTernak,
     deskripsi: item.deskripsi,
     synced: false,
+    syncOp: item.syncOp,
   };
 
   const updatedQueue = [newItem, ...queue].slice(0, 100); // keep up to 100 recent entries
@@ -59,6 +63,31 @@ export function addToOfflineQueue(item: {
   // Dispatch custom event for reactive UI updates
   window.dispatchEvent(new CustomEvent('rfid_offline_queue_updated'));
   return newItem;
+}
+
+export function markQueueIdsAsSynced(ids: string[]): number {
+  if (ids.length === 0) return 0;
+  const idSet = new Set(ids);
+  const queue = getOfflineQueue();
+  let count = 0;
+  const updatedQueue = queue.map((q) => {
+    if (!q.synced && idSet.has(q.id)) {
+      count += 1;
+      return { ...q, synced: true };
+    }
+    return q;
+  });
+  saveOfflineQueue(updatedQueue);
+  localStorage.setItem(LAST_SYNC_KEY, new Date().toISOString());
+  window.dispatchEvent(new CustomEvent('rfid_offline_queue_updated'));
+  return count;
+}
+
+export function getPendingOfflineOps(): { ids: string[]; ops: SyncOperation[] } {
+  const pending = getOfflineQueue().filter((q) => !q.synced).reverse();
+  const ids = pending.map((q) => q.id);
+  const ops = pending.map((q) => q.syncOp).filter((op): op is SyncOperation => Boolean(op));
+  return { ids, ops };
 }
 
 export function markQueueAsSynced(): number {
@@ -100,35 +129,49 @@ export function useOfflineSync(onAutoSyncSuccess?: (syncedCount: number) => void
   const pendingItems = queue.filter((item) => !item.synced);
   const pendingCount = pendingItems.length;
 
-  // Manual or automatic sync execution
+  // Manual or automatic sync execution against digikambing.ai.studio
   const executeSync = useCallback(async (): Promise<{ success: boolean; count: number }> => {
     if (!navigator.onLine) {
       return { success: false, count: 0 };
     }
 
     setIsSyncing(true);
-    // Simulate brief reliable handshake verification
-    await new Promise((resolve) => setTimeout(resolve, 800));
+    try {
+      const { ids, ops } = getPendingOfflineOps();
+      let count = 0;
+      if (ops.length > 0) {
+        await pushRealtimeOperations(ops);
+        count = markQueueIdsAsSynced(ids);
+      } else if (ids.length > 0) {
+        count = markQueueIdsAsSynced(ids);
+      } else {
+        localStorage.setItem(LAST_SYNC_KEY, new Date().toISOString());
+      }
 
-    const count = markQueueAsSynced();
-    refreshQueue();
-    setIsSyncing(false);
+      window.dispatchEvent(new CustomEvent('rfid_request_server_reconcile'));
+      refreshQueue();
 
-    if (count > 0 && onAutoSyncSuccess) {
-      onAutoSyncSuccess(count);
+      if (count > 0 && onAutoSyncSuccess) {
+        onAutoSyncSuccess(count);
+      }
+      return { success: true, count };
+    } catch (err) {
+      console.warn('Sinkronisasi server tertunda:', err);
+      return { success: false, count: 0 };
+    } finally {
+      setIsSyncing(false);
     }
-
-    return { success: true, count };
   }, [onAutoSyncSuccess, refreshQueue]);
 
   useEffect(() => {
     const handleOnline = () => {
       setIsOnline(true);
-      // When connection is restored, automatically synchronize pending changes!
       const currentQueue = getOfflineQueue();
       const count = currentQueue.filter((q) => !q.synced).length;
       if (count > 0) {
         executeSync();
+      } else {
+        window.dispatchEvent(new CustomEvent('rfid_request_server_reconcile'));
       }
     };
 

@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { GoatRecord, FilterOptions, CatatanKesehatan, StatusKesehatanUtama, CatatanPakanHarian, RiwayatBobot, KelompokTernak } from './types';
-import { loadGoats, saveGoats, resetToInitialData, exportGoatsToCSV, playBeepSound } from './utils/storage';
+import { loadGoats, saveGoats, resetToInitialData, exportGoatsToCSV } from './utils/storage';
 import { Navbar } from './components/Navbar';
 import { DashboardStats } from './components/DashboardStats';
 import { GoatTable } from './components/GoatTable';
@@ -16,9 +16,22 @@ import { AnalyticsView } from './components/AnalyticsView';
 import { GoogleSheetsModal } from './components/GoogleSheetsModal';
 import { OfflineSyncModal } from './components/OfflineSyncModal';
 import { OfflineSyncIndicator } from './components/OfflineSyncIndicator';
-import { useOfflineSync, addToOfflineQueue } from './services/offlineSync';
+import {
+  useOfflineSync,
+  addToOfflineQueue,
+  getPendingOfflineOps,
+  markQueueIdsAsSynced,
+} from './services/offlineSync';
+import {
+  useRealtimeSync,
+  applyOperationsToGoats,
+  pushRealtimeOperations,
+  broadcastLocalMutation,
+  createOpId,
+  SyncOperation,
+} from './services/realtimeSync';
 import { hitungPrediksiSiklusBirahi } from './utils/livestockScience';
-import { Radio, Plus, Layers, ShieldCheck, Wifi, WifiOff } from 'lucide-react';
+import { Radio } from 'lucide-react';
 
 export default function App() {
   const [goats, setGoats] = useState<GoatRecord[]>(() => loadGoats());
@@ -74,93 +87,195 @@ export default function App() {
     }).length;
   }, [goats]);
 
-  const showNotification = (msg: string) => {
+  const showNotification = useCallback((msg: string) => {
     setNotification(msg);
     setTimeout(() => {
       setNotification((prev) => (prev === msg ? null : prev));
     }, 3000);
-  };
+  }, []);
+
+  const goatsRef = useRef<GoatRecord[]>(goats);
+  useEffect(() => {
+    goatsRef.current = goats;
+  }, [goats]);
 
   // Persist goats on change
   const updateGoatsState = useCallback((updater: (prev: GoatRecord[]) => GoatRecord[]) => {
     setGoats((prev) => {
       const updated = updater(prev);
+      goatsRef.current = updated;
       saveGoats(updated);
       return updated;
     });
   }, []);
 
+  const applyRemoteGoats = useCallback((nextGoats: GoatRecord[]) => {
+    goatsRef.current = nextGoats;
+    setGoats(nextGoats);
+    saveGoats(nextGoats);
+    setSelectedGoatForDetail((prev) => (prev ? nextGoats.find((g) => g.id === prev.id) || null : null));
+  }, []);
+
+  const {
+    isRealtimeConnected,
+    connectedDevicesCount,
+    serverVersion,
+    reconcileWithServer,
+  } = useRealtimeSync({
+    isOnline,
+    getPendingOps: getPendingOfflineOps,
+    onMarkPendingSynced: (ids) => {
+      markQueueIdsAsSynced(ids);
+    },
+    onApplyRemoteSnapshot: (remoteGoats) => {
+      applyRemoteGoats(remoteGoats);
+    },
+    onApplyRemoteOperations: (ops, _version, summary) => {
+      const merged = applyOperationsToGoats(goatsRef.current, ops);
+      applyRemoteGoats(merged);
+      showNotification(`Sinkronisasi real-time: ${summary}`);
+    },
+  });
+
+  const commitRealtimeChange = useCallback(
+    (
+      queueMeta: {
+        action: 'TAMBAH_TERNAK' | 'EDIT_TERNAK' | 'HAPUS_TERNAK' | 'TIMBANG_BOBOT' | 'CATAT_MEDIS' | 'CATAT_PAKAN' | 'CATAT_BIRAHI';
+        nomorEartag: string;
+        namaPeternak?: string;
+        kelompokTernak?: KelompokTernak;
+        deskripsi: string;
+      },
+      syncOp: SyncOperation
+    ) => {
+      const queueItem = addToOfflineQueue({
+        ...queueMeta,
+        syncOp,
+      });
+      broadcastLocalMutation([syncOp], queueMeta.deskripsi);
+
+      if (navigator.onLine) {
+        pushRealtimeOperations([syncOp])
+          .then(() => {
+            markQueueIdsAsSynced([queueItem.id]);
+          })
+          .catch(() => {
+            // Kept in offline queue until reconnected
+          });
+      }
+    },
+    []
+  );
+
   // Handlers
   const handleSaveGoat = (goatToSave: GoatRecord) => {
-    let isExisting = false;
+    const timestamp = new Date().toISOString();
+    const normalizedGoat: GoatRecord = {
+      ...goatToSave,
+      updatedAt: goatToSave.updatedAt || timestamp,
+    };
+
+    const isExisting = goatsRef.current.some((g) => g.id === normalizedGoat.id);
     updateGoatsState((prev) => {
-      const idx = prev.findIndex((g) => g.id === goatToSave.id);
+      const idx = prev.findIndex((g) => g.id === normalizedGoat.id);
       if (idx >= 0) {
-        isExisting = true;
         const next = [...prev];
-        next[idx] = goatToSave;
+        next[idx] = normalizedGoat;
         return next;
-      } else {
-        return [goatToSave, ...prev];
       }
+      return [normalizedGoat, ...prev];
     });
 
-    // Catat ke antrean sinkronisasi offline
-    addToOfflineQueue({
-      action: isExisting ? 'EDIT_TERNAK' : 'TAMBAH_TERNAK',
-      nomorEartag: goatToSave.nomorEartag,
-      namaPeternak: goatToSave.namaPeternak,
-      kelompokTernak: goatToSave.kelompokTernak,
-      deskripsi: isExisting 
-        ? `Perbarui profil kambing #${goatToSave.nomorEartag} [${goatToSave.kelompokTernak === 'Bibit Kambing Terseleksi' ? 'Bibit Terseleksi' : 'Desa Sukamaju'}] (${goatToSave.bangsaTernak})`
-        : `Registrasi ternak baru #${goatToSave.nomorEartag} [${goatToSave.kelompokTernak === 'Bibit Kambing Terseleksi' ? 'Bibit Terseleksi' : 'Desa Sukamaju'}] (${goatToSave.bangsaTernak})`,
-    });
+    commitRealtimeChange(
+      {
+        action: isExisting ? 'EDIT_TERNAK' : 'TAMBAH_TERNAK',
+        nomorEartag: normalizedGoat.nomorEartag,
+        namaPeternak: normalizedGoat.namaPeternak,
+        kelompokTernak: normalizedGoat.kelompokTernak,
+        deskripsi: isExisting
+          ? `Perbarui profil kambing #${normalizedGoat.nomorEartag} [${normalizedGoat.kelompokTernak === 'Bibit Kambing Terseleksi' ? 'Bibit Terseleksi' : 'Desa Sukamaju'}] (${normalizedGoat.bangsaTernak})`
+          : `Registrasi ternak baru #${normalizedGoat.nomorEartag} [${normalizedGoat.kelompokTernak === 'Bibit Kambing Terseleksi' ? 'Bibit Terseleksi' : 'Desa Sukamaju'}] (${normalizedGoat.bangsaTernak})`,
+      },
+      {
+        opId: createOpId(),
+        type: 'UPSERT',
+        goat: normalizedGoat,
+        timestamp: normalizedGoat.updatedAt,
+      }
+    );
 
-    // Update detail modal if open
-    if (selectedGoatForDetail && selectedGoatForDetail.id === goatToSave.id) {
-      setSelectedGoatForDetail(goatToSave);
+    if (selectedGoatForDetail && selectedGoatForDetail.id === normalizedGoat.id) {
+      setSelectedGoatForDetail(normalizedGoat);
     }
 
     showNotification(
       !isOnline
-        ? `[Tersimpan Lokal - ${goatToSave.kelompokTernak === 'Bibit Kambing Terseleksi' ? 'Bibit Terseleksi' : 'Desa Sukamaju'}] Data eartag #${goatToSave.nomorEartag} disimpan & siap disinkronkan saat online.`
-        : `Data ternak eartag #${goatToSave.nomorEartag} (${goatToSave.kelompokTernak === 'Bibit Kambing Terseleksi' ? 'Bibit Terseleksi' : 'Desa Sukamaju'}) berhasil disimpan.`
+        ? `[Tersimpan Lokal - ${normalizedGoat.kelompokTernak === 'Bibit Kambing Terseleksi' ? 'Bibit Terseleksi' : 'Desa Sukamaju'}] Data eartag #${normalizedGoat.nomorEartag} disimpan & siap disinkronkan saat online.`
+        : `Data ternak eartag #${normalizedGoat.nomorEartag} (${normalizedGoat.kelompokTernak === 'Bibit Kambing Terseleksi' ? 'Bibit Terseleksi' : 'Desa Sukamaju'}) tersinkron real-time.`
     );
   };
 
   const handleDeleteGoat = (id: string) => {
-    const target = goats.find((g) => g.id === id);
+    const target = goatsRef.current.find((g) => g.id === id);
     if (window.confirm('Apakah Anda yakin ingin menghapus data ternak ini dari sistem digital recording?')) {
-      if (target) {
-        addToOfflineQueue({
-          action: 'HAPUS_TERNAK',
-          nomorEartag: target.nomorEartag,
-          namaPeternak: target.namaPeternak,
-          kelompokTernak: target.kelompokTernak,
-          deskripsi: `Penghapusan ternak #${target.nomorEartag}`,
-        });
-      }
       updateGoatsState((prev) => prev.filter((g) => g.id !== id));
       if (selectedGoatForDetail?.id === id) setSelectedGoatForDetail(null);
+
+      if (target) {
+        commitRealtimeChange(
+          {
+            action: 'HAPUS_TERNAK',
+            nomorEartag: target.nomorEartag,
+            namaPeternak: target.namaPeternak,
+            kelompokTernak: target.kelompokTernak,
+            deskripsi: `Penghapusan ternak #${target.nomorEartag}`,
+          },
+          {
+            opId: createOpId(),
+            type: 'DELETE',
+            goatId: id,
+            timestamp: new Date().toISOString(),
+          }
+        );
+      }
       showNotification('Data ternak berhasil dihapus.');
     }
   };
 
   const handleToggleKelompok = (goatId: string) => {
-    const target = goats.find((g) => g.id === goatId);
+    const target = goatsRef.current.find((g) => g.id === goatId);
     if (!target) return;
     const newKelompok: KelompokTernak =
       target.kelompokTernak === 'Bibit Kambing Terseleksi'
         ? 'Ternak Desa Sukamaju'
         : 'Bibit Kambing Terseleksi';
+    const updatedGoat: GoatRecord = {
+      ...target,
+      kelompokTernak: newKelompok,
+      updatedAt: new Date().toISOString(),
+    };
 
-    const updated = goats.map((g) =>
-      g.id === goatId ? { ...g, kelompokTernak: newKelompok } : g
-    );
-    updateGoatsState(updated);
+    updateGoatsState((prev) => prev.map((g) => (g.id === goatId ? updatedGoat : g)));
     if (selectedGoatForDetail?.id === goatId) {
-      setSelectedGoatForDetail({ ...selectedGoatForDetail, kelompokTernak: newKelompok });
+      setSelectedGoatForDetail(updatedGoat);
     }
+
+    commitRealtimeChange(
+      {
+        action: 'EDIT_TERNAK',
+        nomorEartag: updatedGoat.nomorEartag,
+        namaPeternak: updatedGoat.namaPeternak,
+        kelompokTernak: newKelompok,
+        deskripsi: `Pindah kelompok #${updatedGoat.nomorEartag} ke ${newKelompok}`,
+      },
+      {
+        opId: createOpId(),
+        type: 'UPSERT',
+        goat: updatedGoat,
+        timestamp: updatedGoat.updatedAt,
+      }
+    );
+
     showNotification(
       `Ternak #${target.nomorEartag} dipindahkan ke ${
         newKelompok === 'Bibit Kambing Terseleksi'
@@ -171,76 +286,102 @@ export default function App() {
   };
 
   const handleMoveAllKelompok2ToKelompok1 = () => {
-    const k2Count = goats.filter((g) => g.kelompokTernak === 'Bibit Kambing Terseleksi').length;
+    const k2Count = goatsRef.current.filter((g) => g.kelompokTernak === 'Bibit Kambing Terseleksi').length;
     if (k2Count === 0) {
       showNotification(
-        'Semua data (227 ekor) saat ini sudah berada di Kelompok 1 (Ternak Desa Sukamaju). Kolom Kelompok 2 tetap aktif dan siap untuk pencatatan bibit baru.'
+        `Semua data (${goatsRef.current.length} ekor) saat ini sudah berada di Kelompok 1 (Ternak Desa Sukamaju). Kolom Kelompok 2 tetap aktif dan siap untuk pencatatan bibit baru.`
       );
       return;
     }
-    const updated = goats.map((g) => ({
-      ...g,
-      kelompokTernak: 'Ternak Desa Sukamaju' as KelompokTernak,
-    }));
-    updateGoatsState(updated);
+    const nowIso = new Date().toISOString();
+    updateGoatsState((prev) =>
+      prev.map((g) => ({
+        ...g,
+        kelompokTernak: 'Ternak Desa Sukamaju' as KelompokTernak,
+        updatedAt: nowIso,
+      }))
+    );
     if (selectedGoatForDetail) {
       setSelectedGoatForDetail({
         ...selectedGoatForDetail,
         kelompokTernak: 'Ternak Desa Sukamaju',
+        updatedAt: nowIso,
       });
     }
+
+    commitRealtimeChange(
+      {
+        action: 'EDIT_TERNAK',
+        nomorEartag: 'BATCH',
+        namaPeternak: 'Semua Peternak',
+        kelompokTernak: 'Ternak Desa Sukamaju',
+        deskripsi: `Pindah ${k2Count} ekor dari Kelompok 2 ke Kelompok 1`,
+      },
+      {
+        opId: createOpId(),
+        type: 'BATCH_UPDATE_KELOMPOK',
+        kelompokTernak: 'Ternak Desa Sukamaju',
+        timestamp: nowIso,
+      }
+    );
+
     showNotification(
       `Berhasil memindahkan ${k2Count} ekor dari Kelompok 2 ke Kelompok 1 (Ternak Desa Sukamaju). Kolom Kelompok 2 tetap dipertahankan.`
     );
   };
 
   const handleSaveWeight = (
-    goatId: string, 
-    newBobot: number, 
-    tanggal: string, 
+    goatId: string,
+    newBobot: number,
+    tanggal: string,
     catatan: string,
     pakanSaatTimbang?: string,
     lingkarDadaCm?: number,
     petugasPenimbang?: string
   ) => {
-    const target = goats.find((g) => g.id === goatId);
-    if (target) {
-      addToOfflineQueue({
+    const target = goatsRef.current.find((g) => g.id === goatId);
+    if (!target) return;
+
+    const newHistory = [
+      ...(target.riwayatBobot || []),
+      {
+        id: `weight-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+        tanggal,
+        bobot: newBobot,
+        catatan: catatan || 'Penimbangan berkala',
+        pakanSaatTimbang,
+        lingkarDadaCm,
+        petugasPenimbang,
+      },
+    ];
+    const updatedGoat: GoatRecord = {
+      ...target,
+      bobotBadan: newBobot,
+      riwayatBobot: newHistory,
+      updatedAt: new Date().toISOString(),
+    };
+
+    updateGoatsState((prev) => prev.map((g) => (g.id === goatId ? updatedGoat : g)));
+    if (selectedGoatForDetail?.id === goatId) {
+      setSelectedGoatForDetail(updatedGoat);
+    }
+
+    commitRealtimeChange(
+      {
         action: 'TIMBANG_BOBOT',
         nomorEartag: target.nomorEartag,
         namaPeternak: target.namaPeternak,
         kelompokTernak: target.kelompokTernak,
         deskripsi: `Timbang cepat: ${newBobot} kg (${tanggal})`,
-      });
-    }
-
-    updateGoatsState((prev) =>
-      prev.map((g) => {
-        if (g.id !== goatId) return g;
-        const newHistory = [
-          ...(g.riwayatBobot || []),
-          { 
-            id: `weight-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-            tanggal, 
-            bobot: newBobot, 
-            catatan: catatan || 'Penimbangan berkala',
-            pakanSaatTimbang,
-            lingkarDadaCm,
-            petugasPenimbang,
-          },
-        ];
-        const updated = {
-          ...g,
-          bobotBadan: newBobot,
-          riwayatBobot: newHistory,
-          updatedAt: new Date().toISOString(),
-        };
-        if (selectedGoatForDetail?.id === goatId) {
-          setSelectedGoatForDetail(updated);
-        }
-        return updated;
-      })
+      },
+      {
+        opId: createOpId(),
+        type: 'UPSERT',
+        goat: updatedGoat,
+        timestamp: updatedGoat.updatedAt,
+      }
     );
+
     showNotification(`Penimbangan berkala dicatat: bobot diperbarui menjadi ${newBobot} kg.`);
   };
 
@@ -249,50 +390,50 @@ export default function App() {
     record: RiwayatBobot,
     recordIndex?: number
   ) => {
-    const target = goats.find((g) => g.id === goatId);
-    if (target) {
-      addToOfflineQueue({
+    const target = goatsRef.current.find((g) => g.id === goatId);
+    if (!target) return;
+
+    const currentHistory = [...(target.riwayatBobot || [])];
+    let newHistory: RiwayatBobot[];
+
+    if (recordIndex !== undefined && recordIndex >= 0 && recordIndex < currentHistory.length) {
+      newHistory = [...currentHistory];
+      newHistory[recordIndex] = record;
+    } else {
+      newHistory = [...currentHistory, record];
+    }
+
+    const sorted = [...newHistory].sort(
+      (a, b) => new Date(a.tanggal).getTime() - new Date(b.tanggal).getTime()
+    );
+    const latestWeight = sorted.length > 0 ? sorted[sorted.length - 1].bobot : target.bobotBadan;
+
+    const updatedGoat: GoatRecord = {
+      ...target,
+      bobotBadan: latestWeight,
+      riwayatBobot: newHistory,
+      updatedAt: new Date().toISOString(),
+    };
+
+    updateGoatsState((prev) => prev.map((g) => (g.id === goatId ? updatedGoat : g)));
+    if (selectedGoatForDetail?.id === goatId) {
+      setSelectedGoatForDetail(updatedGoat);
+    }
+
+    commitRealtimeChange(
+      {
         action: 'TIMBANG_BOBOT',
         nomorEartag: target.nomorEartag,
         namaPeternak: target.namaPeternak,
         kelompokTernak: target.kelompokTernak,
         deskripsi: `Riwayat bobot: ${record.bobot} kg (${record.tanggal})`,
-      });
-    }
-
-    updateGoatsState((prev) =>
-      prev.map((g) => {
-        if (g.id !== goatId) return g;
-        const currentHistory = [...(g.riwayatBobot || [])];
-        let newHistory: RiwayatBobot[];
-
-        if (recordIndex !== undefined && recordIndex >= 0 && recordIndex < currentHistory.length) {
-          // Edit mode
-          newHistory = [...currentHistory];
-          newHistory[recordIndex] = record;
-        } else {
-          // Add mode
-          newHistory = [...currentHistory, record];
-        }
-
-        // Urutkan kronologis untuk mencari bobot terbaru
-        const sorted = [...newHistory].sort(
-          (a, b) => new Date(a.tanggal).getTime() - new Date(b.tanggal).getTime()
-        );
-        const latestWeight = sorted.length > 0 ? sorted[sorted.length - 1].bobot : g.bobotBadan;
-
-        const updated: GoatRecord = {
-          ...g,
-          bobotBadan: latestWeight,
-          riwayatBobot: newHistory,
-          updatedAt: new Date().toISOString(),
-        };
-
-        if (selectedGoatForDetail?.id === goatId) {
-          setSelectedGoatForDetail(updated);
-        }
-        return updated;
-      })
+      },
+      {
+        opId: createOpId(),
+        type: 'UPSERT',
+        goat: updatedGoat,
+        timestamp: updatedGoat.updatedAt,
+      }
     );
 
     showNotification(
@@ -303,30 +444,42 @@ export default function App() {
   };
 
   const handleDeleteWeightRecord = (goatId: string, recordIndex: number) => {
-    updateGoatsState((prev) =>
-      prev.map((g) => {
-        if (g.id !== goatId) return g;
-        const currentHistory = [...(g.riwayatBobot || [])];
-        const newHistory = currentHistory.filter((_, idx) => idx !== recordIndex);
+    const target = goatsRef.current.find((g) => g.id === goatId);
+    if (!target) return;
 
-        // Cari bobot terkini dari sisa data penimbangan
-        const sorted = [...newHistory].sort(
-          (a, b) => new Date(a.tanggal).getTime() - new Date(b.tanggal).getTime()
-        );
-        const latestWeight = sorted.length > 0 ? sorted[sorted.length - 1].bobot : g.bobotBadan;
+    const currentHistory = [...(target.riwayatBobot || [])];
+    const newHistory = currentHistory.filter((_, idx) => idx !== recordIndex);
+    const sorted = [...newHistory].sort(
+      (a, b) => new Date(a.tanggal).getTime() - new Date(b.tanggal).getTime()
+    );
+    const latestWeight = sorted.length > 0 ? sorted[sorted.length - 1].bobot : target.bobotBadan;
 
-        const updated: GoatRecord = {
-          ...g,
-          bobotBadan: latestWeight,
-          riwayatBobot: newHistory,
-          updatedAt: new Date().toISOString(),
-        };
+    const updatedGoat: GoatRecord = {
+      ...target,
+      bobotBadan: latestWeight,
+      riwayatBobot: newHistory,
+      updatedAt: new Date().toISOString(),
+    };
 
-        if (selectedGoatForDetail?.id === goatId) {
-          setSelectedGoatForDetail(updated);
-        }
-        return updated;
-      })
+    updateGoatsState((prev) => prev.map((g) => (g.id === goatId ? updatedGoat : g)));
+    if (selectedGoatForDetail?.id === goatId) {
+      setSelectedGoatForDetail(updatedGoat);
+    }
+
+    commitRealtimeChange(
+      {
+        action: 'TIMBANG_BOBOT',
+        nomorEartag: target.nomorEartag,
+        namaPeternak: target.namaPeternak,
+        kelompokTernak: target.kelompokTernak,
+        deskripsi: `Hapus riwayat bobot #${target.nomorEartag}`,
+      },
+      {
+        opId: createOpId(),
+        type: 'UPSERT',
+        goat: updatedGoat,
+        timestamp: updatedGoat.updatedAt,
+      }
     );
 
     showNotification('Data penimbangan berhasil dihapus.');
@@ -337,94 +490,118 @@ export default function App() {
     record: CatatanKesehatan,
     newStatus: StatusKesehatanUtama
   ) => {
-    const target = goats.find((g) => g.id === goatId);
-    if (target) {
-      addToOfflineQueue({
+    const target = goatsRef.current.find((g) => g.id === goatId);
+    if (!target) return;
+
+    const newHistory = [...(target.riwayatKesehatan || []), record];
+    const updatedGoat: GoatRecord = {
+      ...target,
+      statusKesehatan: newStatus,
+      riwayatKesehatan: newHistory,
+      updatedAt: new Date().toISOString(),
+    };
+
+    updateGoatsState((prev) => prev.map((g) => (g.id === goatId ? updatedGoat : g)));
+    if (selectedGoatForDetail?.id === goatId) {
+      setSelectedGoatForDetail(updatedGoat);
+    }
+
+    commitRealtimeChange(
+      {
         action: 'CATAT_MEDIS',
         nomorEartag: target.nomorEartag,
         namaPeternak: target.namaPeternak,
         kelompokTernak: target.kelompokTernak,
         deskripsi: `Kesehatan: ${record.jenisPenyakit} - ${newStatus}`,
-      });
-    }
-
-    updateGoatsState((prev) =>
-      prev.map((g) => {
-        if (g.id !== goatId) return g;
-        const newHistory = [...(g.riwayatKesehatan || []), record];
-        const updated = {
-          ...g,
-          statusKesehatan: newStatus,
-          riwayatKesehatan: newHistory,
-          updatedAt: new Date().toISOString(),
-        };
-        if (selectedGoatForDetail?.id === goatId) {
-          setSelectedGoatForDetail(updated);
-        }
-        return updated;
-      })
+      },
+      {
+        opId: createOpId(),
+        type: 'UPSERT',
+        goat: updatedGoat,
+        timestamp: updatedGoat.updatedAt,
+      }
     );
+
     showNotification(`Pemeriksaan kesehatan (${record.jenisPenyakit}) berhasil dicatat.`);
   };
 
   const handleSaveFeedRecord = (goatId: string, record: CatatanPakanHarian) => {
-    const target = goats.find((g) => g.id === goatId);
-    if (target) {
-      const feedDesc = record.jenisHijauan
-        ? `${record.jenisHijauan} (${record.takaranHijauanKg} kg) + ${record.jenisKonsentrat} (${record.takaranKonsentratKg} kg)`
-        : `Pakan harian ${record.tanggal}`;
-      addToOfflineQueue({
+    const target = goatsRef.current.find((g) => g.id === goatId);
+    if (!target) return;
+
+    const currentFeedHistory = target.riwayatPakanHarian || [];
+    const existingIdx = currentFeedHistory.findIndex((f) => f.id === record.id);
+    const newFeedHistory: CatatanPakanHarian[] =
+      existingIdx >= 0
+        ? currentFeedHistory.map((item, idx) => (idx === existingIdx ? record : item))
+        : [...currentFeedHistory, record];
+
+    const updatedGoat: GoatRecord = {
+      ...target,
+      riwayatPakanHarian: newFeedHistory,
+      updatedAt: new Date().toISOString(),
+    };
+
+    updateGoatsState((prev) => prev.map((g) => (g.id === goatId ? updatedGoat : g)));
+    if (selectedGoatForDetail?.id === goatId) {
+      setSelectedGoatForDetail(updatedGoat);
+    }
+
+    const feedDesc = record.jenisHijauan
+      ? `${record.jenisHijauan} (${record.takaranHijauanKg} kg) + ${record.jenisKonsentrat} (${record.takaranKonsentratKg} kg)`
+      : `Pakan harian ${record.tanggal}`;
+
+    commitRealtimeChange(
+      {
         action: 'CATAT_PAKAN',
         nomorEartag: target.nomorEartag,
         namaPeternak: target.namaPeternak,
         kelompokTernak: target.kelompokTernak,
         deskripsi: feedDesc,
-      });
-    }
-
-    updateGoatsState((prev) =>
-      prev.map((g) => {
-        if (g.id !== goatId) return g;
-        const currentFeedHistory = g.riwayatPakanHarian || [];
-        const existingIdx = currentFeedHistory.findIndex((f) => f.id === record.id);
-        let newFeedHistory: CatatanPakanHarian[];
-        if (existingIdx >= 0) {
-          newFeedHistory = [...currentFeedHistory];
-          newFeedHistory[existingIdx] = record;
-        } else {
-          newFeedHistory = [...currentFeedHistory, record];
-        }
-
-        const updated = {
-          ...g,
-          riwayatPakanHarian: newFeedHistory,
-          updatedAt: new Date().toISOString(),
-        };
-        if (selectedGoatForDetail?.id === goatId) {
-          setSelectedGoatForDetail(updated);
-        }
-        return updated;
-      })
+      },
+      {
+        opId: createOpId(),
+        type: 'UPSERT',
+        goat: updatedGoat,
+        timestamp: updatedGoat.updatedAt,
+      }
     );
+
     showNotification(`Catatan pakan harian tanggal ${record.tanggal} berhasil disimpan.`);
   };
 
   const handleDeleteFeedRecord = (goatId: string, recordId: string) => {
-    updateGoatsState((prev) =>
-      prev.map((g) => {
-        if (g.id !== goatId) return g;
-        const newFeedHistory = (g.riwayatPakanHarian || []).filter((f) => f.id !== recordId);
-        const updated = {
-          ...g,
-          riwayatPakanHarian: newFeedHistory,
-          updatedAt: new Date().toISOString(),
-        };
-        if (selectedGoatForDetail?.id === goatId) {
-          setSelectedGoatForDetail(updated);
-        }
-        return updated;
-      })
+    const target = goatsRef.current.find((g) => g.id === goatId);
+    if (!target) return;
+
+    const newFeedHistory = (target.riwayatPakanHarian || []).filter((f) => f.id !== recordId);
+    const updatedGoat: GoatRecord = {
+      ...target,
+      riwayatPakanHarian: newFeedHistory,
+      updatedAt: new Date().toISOString(),
+    };
+
+    updateGoatsState((prev) => prev.map((g) => (g.id === goatId ? updatedGoat : g)));
+    if (selectedGoatForDetail?.id === goatId) {
+      setSelectedGoatForDetail(updatedGoat);
+    }
+
+    commitRealtimeChange(
+      {
+        action: 'CATAT_PAKAN',
+        nomorEartag: target.nomorEartag,
+        namaPeternak: target.namaPeternak,
+        kelompokTernak: target.kelompokTernak,
+        deskripsi: `Hapus catatan pakan #${target.nomorEartag}`,
+      },
+      {
+        opId: createOpId(),
+        type: 'UPSERT',
+        goat: updatedGoat,
+        timestamp: updatedGoat.updatedAt,
+      }
     );
+
     showNotification('Catatan pakan harian berhasil dihapus.');
   };
 
@@ -435,8 +612,25 @@ export default function App() {
       )
     ) {
       const reset = resetToInitialData();
+      goatsRef.current = reset;
       setGoats(reset);
       setSelectedGoatForDetail(null);
+
+      commitRealtimeChange(
+        {
+          action: 'EDIT_TERNAK',
+          nomorEartag: 'RESET',
+          namaPeternak: 'Semua Peternak',
+          deskripsi: `Reset dataset awal (${reset.length} ekor)`,
+        },
+        {
+          opId: createOpId(),
+          type: 'REPLACE_ALL',
+          goats: reset,
+          timestamp: new Date().toISOString(),
+        }
+      );
+
       showNotification('Dataset berhasil dimuat ulang sesuai data lapangan asli.');
     }
   };
@@ -449,7 +643,23 @@ export default function App() {
   const handleImportGoatsFromSheets = (importedGoats: GoatRecord[]) => {
     updateGoatsState(() => importedGoats);
     setSelectedGoatForDetail(null);
-    showNotification(`Berhasil mengimpor ${importedGoats.length} data kambing dari Google Sheets.`);
+
+    commitRealtimeChange(
+      {
+        action: 'TAMBAH_TERNAK',
+        nomorEartag: 'IMPORT',
+        namaPeternak: 'Google Sheets',
+        deskripsi: `Impor ${importedGoats.length} ekor dari Google Sheets`,
+      },
+      {
+        opId: createOpId(),
+        type: 'REPLACE_ALL',
+        goats: importedGoats,
+        timestamp: new Date().toISOString(),
+      }
+    );
+
+    showNotification(`Berhasil mengimpor ${importedGoats.length} data kambing & disinkronkan real-time.`);
   };
 
   const handleQuickFilter = (type: string, value: string) => {
@@ -508,6 +718,8 @@ export default function App() {
         estrusAlarmCount={estrusAlarmCount}
         totalGoats={goats.length}
         isOnline={isOnline}
+        isRealtimeConnected={isRealtimeConnected}
+        connectedDevicesCount={connectedDevicesCount}
         pendingSyncCount={pendingCount}
         isSyncing={isSyncing}
         onOpenOfflineSyncModal={() => setIsOfflineSyncModalOpen(true)}
@@ -640,20 +852,33 @@ export default function App() {
           goat={goatForEstrusRecord}
           onClose={() => setGoatForEstrusRecord(null)}
           onSave={(updatedGoat) => {
-            addToOfflineQueue({
-              action: 'CATAT_BIRAHI',
-              nomorEartag: updatedGoat.nomorEartag,
-              namaPeternak: updatedGoat.namaPeternak,
-              deskripsi: `Siklus birahi: ${updatedGoat.statusReproduksi || 'Observasi'} (${updatedGoat.tanggalBirahiTerakhir || 'Tercatat'})`,
-            });
+            const normalizedGoat: GoatRecord = {
+              ...updatedGoat,
+              updatedAt: updatedGoat.updatedAt || new Date().toISOString(),
+            };
             updateGoatsState((prev) =>
-              prev.map((g) => (g.id === updatedGoat.id ? updatedGoat : g))
+              prev.map((g) => (g.id === normalizedGoat.id ? normalizedGoat : g))
             );
-            if (selectedGoatForDetail?.id === updatedGoat.id) {
-              setSelectedGoatForDetail(updatedGoat);
+            if (selectedGoatForDetail?.id === normalizedGoat.id) {
+              setSelectedGoatForDetail(normalizedGoat);
             }
+            commitRealtimeChange(
+              {
+                action: 'CATAT_BIRAHI',
+                nomorEartag: normalizedGoat.nomorEartag,
+                namaPeternak: normalizedGoat.namaPeternak,
+                kelompokTernak: normalizedGoat.kelompokTernak,
+                deskripsi: `Siklus birahi: ${normalizedGoat.statusReproduksi || 'Observasi'} (${normalizedGoat.tanggalBirahiTerakhir || 'Tercatat'})`,
+              },
+              {
+                opId: createOpId(),
+                type: 'UPSERT',
+                goat: normalizedGoat,
+                timestamp: normalizedGoat.updatedAt,
+              }
+            );
             setGoatForEstrusRecord(null);
-            showNotification(`Siklus birahi kambing #${updatedGoat.nomorEartag} berhasil disimpan.`);
+            showNotification(`Siklus birahi kambing #${normalizedGoat.nomorEartag} berhasil disimpan.`);
           }}
         />
       )}
@@ -718,6 +943,8 @@ export default function App() {
       {/* Floating Offline Sync Status Indicator */}
       <OfflineSyncIndicator
         isOnline={isOnline}
+        isRealtimeConnected={isRealtimeConnected}
+        connectedDevicesCount={connectedDevicesCount}
         pendingCount={pendingCount}
         isSyncing={isSyncing}
         onOpenModal={() => setIsOfflineSyncModalOpen(true)}
@@ -729,11 +956,18 @@ export default function App() {
         isOpen={isOfflineSyncModalOpen}
         onClose={() => setIsOfflineSyncModalOpen(false)}
         isOnline={isOnline}
+        isRealtimeConnected={isRealtimeConnected}
+        connectedDevicesCount={connectedDevicesCount}
+        serverVersion={serverVersion}
         pendingCount={pendingCount}
         queue={offlineQueue}
         isSyncing={isSyncing}
         lastSyncTime={lastSyncTime}
         onSyncNow={executeSync}
+        onForceReconcile={() => {
+          reconcileWithServer(true);
+          showNotification('Menarik data real-time terbaru dari digikambing.ai.studio...');
+        }}
         onClearHistory={clearSyncedHistory}
       />
 

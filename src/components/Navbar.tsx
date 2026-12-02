@@ -30,6 +30,8 @@ interface NavbarProps {
   estrusAlarmCount?: number;
   totalGoats: number;
   isOnline?: boolean;
+  isRealtimeConnected?: boolean;
+  connectedDevicesCount?: number;
   pendingSyncCount?: number;
   isSyncing?: boolean;
   onOpenOfflineSyncModal?: () => void;
@@ -47,6 +49,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   estrusAlarmCount = 0,
   totalGoats,
   isOnline = true,
+  isRealtimeConnected = false,
+  connectedDevicesCount = 1,
   pendingSyncCount = 0,
   isSyncing = false,
   onOpenOfflineSyncModal,
@@ -111,6 +115,8 @@ export const Navbar: React.FC<NavbarProps> = ({
             {onOpenOfflineSyncModal && (
               <OfflineSyncIndicator
                 isOnline={isOnline}
+                isRealtimeConnected={isRealtimeConnected}
+                connectedDevicesCount={connectedDevicesCount}
                 pendingCount={pendingSyncCount}
                 isSyncing={isSyncing}
                 onOpenModal={onOpenOfflineSyncModal}

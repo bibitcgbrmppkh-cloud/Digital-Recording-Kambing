@@ -16,6 +16,16 @@ export const SCOPES = [
   'https://www.googleapis.com/auth/drive.readonly',
   'https://www.googleapis.com/auth/spreadsheets',
   'https://www.googleapis.com/auth/spreadsheets.readonly',
+  'https://www.googleapis.com/auth/drive.activity',
+  'https://www.googleapis.com/auth/drive.activity.readonly',
+  'https://www.googleapis.com/auth/drive.appdata',
+  'https://www.googleapis.com/auth/drive.apps.readonly',
+  'https://www.googleapis.com/auth/drive.install',
+  'https://www.googleapis.com/auth/drive.meet.readonly',
+  'https://www.googleapis.com/auth/drive.metadata',
+  'https://www.googleapis.com/auth/drive.metadata.readonly',
+  'https://www.googleapis.com/auth/drive.photos.readonly',
+  'https://www.googleapis.com/auth/drive.scripts',
 ];
 
 // Initialize Firebase App
@@ -26,6 +36,7 @@ const provider = new GoogleAuthProvider();
 SCOPES.forEach((scope) => {
   provider.addScope(scope);
 });
+provider.setCustomParameters({ prompt: 'select_account' });
 
 // Flag to indicate if in the middle of sign-in flow
 let isSigningIn = false;

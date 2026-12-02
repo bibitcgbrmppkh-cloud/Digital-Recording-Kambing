@@ -49,6 +49,9 @@ self.addEventListener('fetch', (event) => {
   // Skip chrome-extension or third party schemes
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
 
+  // Never cache or intercept real-time API / SSE routes
+  if (url.pathname.startsWith('/api/')) return;
+
   // Navigation requests (HTML pages)
   if (event.request.mode === 'navigate') {
     event.respondWith(
